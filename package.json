@@ -1,0 +1,21 @@
+{
+  "name": "webar-departamento-demo",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Demo WebAR de un departamento en corte (sin techo) con métricas de rendimiento",
+  "scripts": {
+    "build:model": "node tools/build-model.mjs",
+    "serve": "npx --yes http-server -p 8080 -c-1 ."
+  },
+  "devDependencies": {
+    "@gltf-transform/cli": "^4.5.1",
+    "@gltf-transform/core": "^4.1.0",
+    "@gltf-transform/extensions": "^4.1.0",
+    "@gltf-transform/functions": "^4.1.0",
+    "jpeg-js": "^0.4.4",
+    "meshoptimizer": "^0.22.0",
+    "pngjs": "^7.0.0",
+    "three": "^0.187.0"
+  }
+}

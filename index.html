@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Departamento · WebAR</title>
+  <link rel="stylesheet" href="src/style.css" />
+
+  <!-- three.js desde CDN, versión fija -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+      }
+    }
+  </script>
+  <!-- Descargas en paralelo desde el inicio: el modelo no espera al JS -->
+  <link rel="preload" href="model/apartment.glb" as="fetch" type="model/gltf-binary" crossorigin />
+  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js" />
+  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.core.js" />
+  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/loaders/GLTFLoader.js" />
+  <link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/libs/meshopt_decoder.module.js" />
+</head>
+<body>
+  <!-- Todo #ui se usa como dom-overlay dentro de la sesión AR -->
+  <div id="ui">
+    <header class="bar">
+      <strong>Departamento · WebAR</strong>
+      <button id="ar-btn" class="primary" disabled>Comprobando AR…</button>
+    </header>
+
+    <div id="hint" hidden></div>
+
+    <section id="controls" class="card">
+      <label class="field">
+        <span>Altura del corte <output id="cut-out"></output></span>
+        <input type="range" id="cut" min="0.1" max="2.3" step="0.05" value="2.3" />
+      </label>
+      <label class="field no-ar">
+        <span>Resolución</span>
+        <select id="quality">
+          <option value="1">100 %</option>
+          <option value="0.85">85 %</option>
+          <option value="0.7">70 %</option>
+          <option value="0.5">50 %</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>Escala en AR</span>
+        <select id="ar-scale">
+          <option value="50">1:50 (mesa)</option>
+          <option value="25">1:25</option>
+          <option value="10">1:10</option>
+          <option value="1">1:1 (tamaño real)</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" id="double-side" /> Caras dobles (más caro)</label>
+      <div class="row no-ar"><button id="bench">Benchmark 10 s</button></div>
+      <div class="row only-ar">
+        <button id="replace">Reubicar</button>
+        <button id="rot-l">⟲ 45°</button>
+        <button id="rot-r">⟳ 45°</button>
+        <button id="exit-ar">Salir</button>
+      </div>
+    </section>
+
+    <section id="metrics" class="card">
+      <div class="card-head">
+        <span>Rendimiento</span>
+        <button id="toggle-metrics" aria-label="Plegar métricas">−</button>
+      </div>
+      <div id="metrics-body">
+        <canvas id="graph" width="240" height="56"></canvas>
+        <dl id="metrics-list"></dl>
+        <div class="row">
+          <button id="reset-metrics">Reiniciar</button>
+          <button id="copy-metrics">Copiar JSON</button>
+        </div>
+      </div>
+    </section>
+
+    <div id="loading">Cargando modelo… <span id="progress"></span></div>
+
+    <!-- iOS: Quick Look exige un <a rel="ar"> con un <img> dentro -->
+    <a id="ql" rel="ar" hidden><img alt="" /></a>
+  </div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
