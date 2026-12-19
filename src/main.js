@@ -2,10 +2,11 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { Hotspots } from './hotspots.js';
 
 const MODELS = {
   apartment: { url: 'model/apartment.glb', defaultScale: 50 },  // 1:50 ≈ 21 cm de ancho
-  building: { url: 'model/building.glb', defaultScale: 200 },   // 1:200 ≈ 31 cm de ancho
+  building: { url: 'model/building.glb', defaultScale: 200, units: 'data/unidades.json' }, // 1:200 ≈ 31 cm de ancho
 };
 const SCALE_MIN = 1;      // 1:1 (tamaño real)
 const SCALE_MAX = 1000;   // 1:1000
@@ -58,6 +59,7 @@ const stats = new URLSearchParams(location.search).has('stats') ? await loadStat
 function resize() {
   if (renderer.xr.isPresenting) return;
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  for (const entry of cache.values()) entry.hotspots?.setPixelRatio(renderer.getPixelRatio());
   renderer.setSize(innerWidth, innerHeight);
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
@@ -93,6 +95,7 @@ async function fetchWithProgress(url) {
 async function getModel(key) {
   if (cache.has(key)) return cache.get(key);
   const t0 = performance.now();
+  const unitsPromise = MODELS[key].units ? fetch(MODELS[key].units).then((r) => r.json()) : null; // en paralelo
   const buffer = await fetchWithProgress(MODELS[key].url);
   const t1 = performance.now();
   const gltf = await loader.parseAsync(buffer, '');
@@ -110,13 +113,25 @@ async function getModel(key) {
   object.position.y = -size.y / 2;
   object.updateMatrix();
 
+  // Iconos de departamentos (si el modelo tiene datos de unidades)
+  let hotspots = null;
+  if (unitsPromise) {
+    const { unidades } = await unitsPromise;
+    const meshes = [];
+    object.traverse((o) => { if (o.isMesh) meshes.push(o); });
+    hotspots = new Hotspots(unidades, meshes, $('info'));
+    hotspots.setPixelRatio(renderer.getPixelRatio());
+    hotspots.onChange = () => { needsRender = true; };
+    object.add(hotspots.points);
+  }
+
   // Compilar el shader antes de mostrarlo, para que no haya un tirón en el primer frame
   pivot.add(object);
   object.visible = true;
   await renderer.compileAsync(object, camera, scene);
   pivot.remove(object);
 
-  const entry = { key, object, size };
+  const entry = { key, object, size, hotspots };
   cache.set(key, entry);
   stats?.setLoad(key, { bytes: buffer.byteLength, downloadMs: t1 - t0, parseMs: t2 - t1, compileMs: performance.now() - t2 });
   return entry;
@@ -131,8 +146,9 @@ async function showModel(key) {
   if (ticket !== switching) return;      // el usuario ya eligió otro mientras cargaba
   $('loading').hidden = true;
 
-  if (current) pivot.remove(current.object);
+  if (current) { pivot.remove(current.object); current.hotspots?.select(-1); }
   current = entry;
+  $('legend').hidden = !entry.hotspots;
   pivot.add(entry.object);
   pivot.position.y = entry.size.y / 2;
   pivot.rotation.set(0, 0, 0);
@@ -146,11 +162,17 @@ async function showModel(key) {
 function frameCamera() {
   const { size } = current;
   const radius = Math.max(size.x, size.y, size.z);
-  camera.position.set(radius * 0.7, radius * 0.75, radius * 0.95);
-  controls.target.set(0, size.y * 0.3, 0);
+  // Distancia para que la esfera que envuelve al modelo quepa en el lado más angosto (pantallas verticales)
+  const sphere = size.length() / 2;
+  const vFov = THREE.MathUtils.degToRad(camera.fov);
+  const hFov = 2 * Math.atan(Math.tan(vFov / 2) * camera.aspect);
+  const dist = (sphere / Math.sin(Math.min(vFov, hFov) / 2)) * 0.9;
+  const dir = new THREE.Vector3(0.7, 0.75, 0.95).normalize();
+  controls.target.set(0, size.y * 0.35, 0);
+  camera.position.copy(controls.target).addScaledVector(dir, dist);
   controls.minDistance = radius * 0.15;
-  controls.maxDistance = radius * 4;
-  camera.far = radius * 10;
+  controls.maxDistance = Math.max(radius * 4, dist * 1.5);
+  camera.far = Math.max(radius * 10, dist * 3);
   camera.near = radius / 1000;
   camera.updateProjectionMatrix();
   controls.update();
@@ -233,6 +255,10 @@ async function startAR() {
   root.position.set(0, 0, 0);
   pivot.rotation.set(0, 0, 0);
   root.scale.setScalar(1 / scaleN);
+  // Los iconos miden lo mismo en pantalla: se ajustan a los píxeles reales de la capa XR
+  const layer = xrSession.renderState.baseLayer;
+  const xrPixelRatio = layer ? layer.framebufferWidth / innerWidth : devicePixelRatio;
+  for (const entry of cache.values()) entry.hotspots?.setPixelRatio(xrPixelRatio);
   await startHitTest();
   stats?.setMode('AR (WebXR)');
 }
@@ -293,14 +319,16 @@ function pinchDistance() {
 
 ui.addEventListener('pointerdown', (e) => {
   if (!isGestureTarget(e)) return;
-  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, travel: 0 });
   pinchStart = pointers.size === 2 ? { dist: pinchDistance(), n: scaleN } : null;
+  if (pointers.size > 1) for (const p of pointers.values()) p.travel = Infinity; // dos dedos nunca es un toque
 });
 ui.addEventListener('pointermove', (e) => {
   const p = pointers.get(e.pointerId);
   if (!p) return;
   const dx = e.clientX - p.x, dy = e.clientY - p.y;
   p.x = e.clientX; p.y = e.clientY;
+  p.travel += Math.hypot(dx, dy);
   if (pointers.size === 1) {
     pivot.rotation.y += (dx / innerWidth) * Math.PI * 2;
     pivot.rotation.x = THREE.MathUtils.clamp(pivot.rotation.x + (dy / innerHeight) * Math.PI, -Math.PI / 2, Math.PI / 2);
@@ -309,11 +337,36 @@ ui.addEventListener('pointermove', (e) => {
   }
 });
 const endPointer = (e) => {
+  const p = pointers.get(e.pointerId);
   pointers.delete(e.pointerId);
   pinchStart = pointers.size === 2 ? { dist: pinchDistance(), n: scaleN } : null;
+  // Toque corto con un dedo (casi sin moverse) = elegir un ícono
+  if (e.type === 'pointerup' && p && p.travel < TAP_MAX_TRAVEL && pointers.size === 0) {
+    tapHotspot(e.clientX, e.clientY, renderer.xr.getCamera());
+  }
 };
 ui.addEventListener('pointerup', endPointer);
 ui.addEventListener('pointercancel', endPointer);
+
+// ───────────────────────── Iconos de departamentos ─────────────────────────
+const TAP_MAX_TRAVEL = 8; // px: más que esto es un arrastre (girar), no un toque
+
+function tapHotspot(x, y, cam) {
+  const hs = current?.hotspots;
+  if (!hs) return;
+  const i = hs.pick(x, y, cam);
+  hs.select(i);   // tocar fuera de un ícono cierra la ficha
+}
+
+// Vista 3D: un click sin arrastrar elige un ícono (arrastrar sigue girando la cámara)
+let down3D = null;
+renderer.domElement.addEventListener('pointerdown', (e) => { down3D = { x: e.clientX, y: e.clientY }; });
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!down3D || renderer.xr.isPresenting) return;
+  const moved = Math.hypot(e.clientX - down3D.x, e.clientY - down3D.y);
+  down3D = null;
+  if (moved < TAP_MAX_TRAVEL) tapHotspot(e.clientX, e.clientY, camera);
+});
 
 // ───────────────────────── AR en iOS: Quick Look (USDZ) ─────────────────────────
 let usdzUrl = null;

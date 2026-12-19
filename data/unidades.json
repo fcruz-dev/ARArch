@@ -1,0 +1,13 @@
+{
+  "nota": "Datos ficticios de ejemplo. 'posicion' está en metros, en coordenadas del modelo model/building.glb (piso en Y=0).",
+  "unidades": [
+    { "id": "302",  "piso": 3,  "dormitorios": 2, "banos": 2, "superficieUtil": 62.4,  "terraza": 7.8,  "orientacion": "Norte",       "precioUF": 5290,  "estado": "disponible", "posicion": [-15, 9.6, 14.97] },
+    { "id": "405",  "piso": 4,  "dormitorios": 1, "banos": 1, "superficieUtil": 41.2,  "terraza": 5.1,  "orientacion": "Norte",       "precioUF": 3490,  "estado": "disponible", "posicion": [12, 12.9, 14.97] },
+    { "id": "601",  "piso": 6,  "dormitorios": 3, "banos": 2, "superficieUtil": 84.6,  "terraza": 11.3, "orientacion": "Oriente",     "precioUF": 7480,  "estado": "reservado",  "posicion": [27.2, 19.5, 5] },
+    { "id": "703",  "piso": 7,  "dormitorios": 2, "banos": 2, "superficieUtil": 66.1,  "terraza": 8.4,  "orientacion": "Norte",       "precioUF": 5790,  "estado": "disponible", "posicion": [0, 22.8, 14.65] },
+    { "id": "806",  "piso": 8,  "dormitorios": 2, "banos": 1, "superficieUtil": 54.3,  "terraza": 6.2,  "orientacion": "Norte",       "precioUF": 4690,  "estado": "vendido",    "posicion": [-12, 26.1, 14.97] },
+    { "id": "904",  "piso": 9,  "dormitorios": 1, "banos": 1, "superficieUtil": 43.8,  "terraza": 5.4,  "orientacion": "Nororiente",  "precioUF": 3890,  "estado": "disponible", "posicion": [18, 29.4, 14.9] },
+    { "id": "1008", "piso": 10, "dormitorios": 3, "banos": 2, "superficieUtil": 88.2,  "terraza": 12.6, "orientacion": "Oriente",     "precioUF": 8190,  "estado": "disponible", "posicion": [24.47, 32.7, -5] },
+    { "id": "1102", "piso": 11, "dormitorios": 3, "banos": 3, "superficieUtil": 104.5, "terraza": 18.9, "orientacion": "Norte",       "precioUF": 10450, "estado": "reservado",  "posicion": [-18, 36, 14.9] }
+  ]
+}

@@ -15,6 +15,20 @@ pensado con **el rendimiento como prioridad**.
   - **1 dedo:** horizontal gira el modelo, vertical lo inclina.
   - **2 dedos:** pellizcar cambia la escala, y el slider la sigue.
   - **Reubicar:** vuelve a buscar una superficie y restablece el giro.
+- **Iconos de departamentos (edificio):** toca o haz click en un ícono para ver la ficha (precio UF, superficie útil,
+  terraza, total, UF/m², orientación, estado). El color del ícono indica el estado: verde disponible, naranjo reservado,
+  gris vendido. Tocar fuera de un ícono cierra la ficha.
+
+## Datos de los departamentos
+
+`data/unidades.json` (**datos ficticios de ejemplo**). Cada unidad tiene `id`, `piso`, `dormitorios`, `banos`,
+`superficieUtil`, `terraza`, `orientacion`, `precioUF`, `estado` (`disponible` / `reservado` / `vendido`) y `posicion`:
+el punto `[x, y, z]` en metros donde va el ícono, en coordenadas de `model/building.glb` (piso en Y=0, losas cada 3,3 m:
+el piso N está entre `0,99 + 3,3·(N−1)` y `+3,3`). La superficie total y la UF/m² se calculan solas.
+
+Rendimiento de los iconos: todos son **un solo `THREE.Points` (1 draw call)**, el ícono se dibuja en el shader
+(sin texturas) y la selección se hace proyectando los puntos a la pantalla; solo al tocar se hace un raycast contra el
+edificio para ignorar iconos tapados. El JSON se descarga en paralelo con el modelo y solo cuando se elige el edificio.
 
 ## Publicar
 
@@ -68,6 +82,7 @@ Para ver qué contiene un `.glb`: `npx gltf-transform inspect model/building.glb
 - Descarga en paralelo: `<link rel="preload">` del modelo inicial y `modulepreload` de three.js. El otro modelo se descarga solo si se elige.
 - Decoder meshopt (unos 20 KB) en vez de Draco (unos 300 KB de WASM).
 - `USDZExporter` y el panel de métricas se cargan solo cuando se usan (import dinámico).
+- Iconos de departamentos: 1 draw call para todos, sin texturas, selección en espacio de pantalla.
 - Sin `backdrop-filter` en la UI (el blur cuesta GPU cada frame dentro de AR).
 
 ## Métricas (opcional)
@@ -80,5 +95,5 @@ Sin `?stats` el módulo no se descarga y no cuesta nada.
 
 - **iOS:** Quick Look renderiza con RealityKit. Los colores por vértice se exportan como `primvars:displayColor`, pero **no está
   probado en iPhone** que Quick Look los muestre; si se ve blanco, la alternativa es exportar un `.usdz` con textura solo para iOS.
-  Los gestos de Quick Look son los del sistema (no los de esta página).
+  Los gestos de Quick Look son los del sistema (no los de esta página), y los iconos de departamentos no aparecen en Quick Look.
 - Los gestos de giro en AR requieren `dom-overlay` (Chrome Android lo soporta).
