@@ -37,6 +37,12 @@
         <button data-model="apartment" role="radio" aria-checked="true">Departamento</button>
         <button data-model="building" role="radio" aria-checked="false">Edificio</button>
       </div>
+      <div id="legend" class="legend" hidden>
+        <span style="--c:#22c55e">Disponible</span>
+        <span style="--c:#f59e0b">Reservado</span>
+        <span style="--c:#9ca3af">Vendido</span>
+        <em>Toca un ícono</em>
+      </div>
       <label class="field">
         <span>Escala <output id="scale-out"></output></span>
         <input type="range" id="scale" min="0" max="1000" step="1" />
@@ -46,6 +52,9 @@
         <button id="exit-ar">Salir</button>
       </div>
     </section>
+
+    <!-- Ficha del departamento elegido (la llena src/hotspots.js) -->
+    <section id="info" class="card" hidden aria-live="polite"></section>
 
     <div id="loading">Cargando modelo… <span id="progress"></span></div>
 
