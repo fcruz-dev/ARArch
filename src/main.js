@@ -2,14 +2,19 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { Metrics } from './metrics.js';
 
-const MODEL_URL = 'model/apartment.glb';
+const MODELS = {
+  apartment: { url: 'model/apartment.glb', defaultScale: 50 },  // 1:50 ≈ 21 cm de ancho
+  building: { url: 'model/building.glb', defaultScale: 200 },   // 1:200 ≈ 31 cm de ancho
+};
+const SCALE_MIN = 1;      // 1:1 (tamaño real)
+const SCALE_MAX = 1000;   // 1:1000
+
 const $ = (id) => document.getElementById(id);
-const isMobile = matchMedia('(pointer: coarse)').matches;
+const ui = $('ui');
 
 // ───────────────────────── Renderer ─────────────────────────
-// Ajustes pensados para móvil: sin MSAA, sin stencil, sin sombras, sin tone mapping.
+// Ajustes pensados para móvil: sin MSAA, sin stencil, sin sombras, sin tone mapping, sin luces.
 const renderer = new THREE.WebGLRenderer({
   antialias: false,
   alpha: true,                       // la cámara del teléfono se ve detrás en AR
@@ -30,51 +35,41 @@ document.body.prepend(renderer.domElement);
 const scene = new THREE.Scene();
 const BG = new THREE.Color(0x1b1e24);
 scene.background = BG;
-// Sin luces: el modelo usa KHR_materials_unlit → MeshBasicMaterial (el más barato).
+// Sin luces: los modelos usan KHR_materials_unlit → MeshBasicMaterial (el shader más barato).
 
-const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.05, 200);
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.05, 500);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
-controls.maxPolarAngle = Math.PI * 0.49;
 
-const metrics = new Metrics(renderer, $('metrics-list'), $('graph'));
-
-// Raíz que se mueve/escala en AR. El modelo dentro queda con matrices estáticas.
+// Jerarquía:  root (posición del hit-test + escala)
+//               └ pivot (giro con el dedo; está a media altura del modelo para girar sobre su centro)
+//                   └ modelo (matrices estáticas)
 const root = new THREE.Group();
+const pivot = new THREE.Group();
+pivot.rotation.order = 'YXZ';
+root.add(pivot);
 scene.add(root);
 
-// Corte: un único plano global. Con el corte al máximo se quita para no pagar su costo en el shader.
-const cutPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
-const PLANES = [cutPlane];
-const NO_PLANES = [];
-let maxHeight = 2.3;
-
-let model = null;
-let modelMaterials = [];
-let needsRender = true;     // fuera de AR se renderiza solo cuando algo cambia
-let benchUntil = 0;
-let firstFrameDone = false;
-
-// ───────────────────────── Resolución ─────────────────────────
-const qualitySel = $('quality');
-qualitySel.value = isMobile ? '0.85' : '1';
-const resolutionScale = () => parseFloat(qualitySel.value);
+let needsRender = true;     // fuera de AR solo se dibuja cuando algo cambia
+let current = null;         // { key, object, size, height }
+const cache = new Map();    // modelos ya cargados
+const stats = new URLSearchParams(location.search).has('stats') ? await loadStats() : null;
 
 function resize() {
   if (renderer.xr.isPresenting) return;
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2) * resolutionScale());
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.setSize(innerWidth, innerHeight);
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   needsRender = true;
 }
 addEventListener('resize', resize);
-qualitySel.addEventListener('change', () => { resize(); metrics.reset(); });
 resize();
-
 controls.addEventListener('change', () => { needsRender = true; });
 
-// ───────────────────────── Carga del modelo ─────────────────────────
+// ───────────────────────── Carga de modelos ─────────────────────────
+const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+
 async function fetchWithProgress(url) {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`HTTP ${res.status} al pedir ${url}`);
@@ -95,99 +90,98 @@ async function fetchWithProgress(url) {
   return out.buffer;
 }
 
-async function loadModel() {
+async function getModel(key) {
+  if (cache.has(key)) return cache.get(key);
   const t0 = performance.now();
-  const buffer = await fetchWithProgress(MODEL_URL);
+  const buffer = await fetchWithProgress(MODELS[key].url);
   const t1 = performance.now();
-
-  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   const gltf = await loader.parseAsync(buffer, '');
   const t2 = performance.now();
 
-  model = gltf.scene;
-  model.traverse((o) => {
-    // Matrices estáticas: no se recalculan cada frame
-    o.matrixAutoUpdate = false;
+  const object = gltf.scene;
+  object.traverse((o) => {
+    o.matrixAutoUpdate = false;          // matrices estáticas: no se recalculan cada frame
     o.updateMatrix();
-    if (o.isMesh) {
-      o.material.side = THREE.FrontSide;
-      modelMaterials.push(o.material);
-    }
+    if (o.isMesh) o.material.side = THREE.FrontSide;
   });
-  root.add(model);
-
-  const box = new THREE.Box3().setFromObject(model);
-  maxHeight = box.max.y;
-  const cut = $('cut');
-  cut.max = maxHeight.toFixed(2);
-  cut.value = cut.max;
-
-  // Cámara inicial: vista en diagonal desde arriba
+  const box = new THREE.Box3().setFromObject(object);
   const size = box.getSize(new THREE.Vector3());
-  const radius = Math.max(size.x, size.z);
-  camera.position.set(radius * 0.55, radius * 0.95, radius * 0.75);
-  controls.target.set(0, 0, 0);
-  controls.minDistance = radius * 0.2;
-  controls.maxDistance = radius * 3;
-  controls.update();
+  // El modelo viene centrado en X/Z con el piso en Y=0; se baja media altura para que el pivote quede en su centro
+  object.position.y = -size.y / 2;
+  object.updateMatrix();
 
-  // Compilar shaders antes del primer frame (con y sin plano de corte) para evitar tirones
-  const t3 = performance.now();
-  renderer.clippingPlanes = PLANES;
-  await renderer.compileAsync(scene, camera);
-  renderer.clippingPlanes = NO_PLANES;
-  await renderer.compileAsync(scene, camera);
-  const t4 = performance.now();
+  // Compilar el shader antes de mostrarlo, para que no haya un tirón en el primer frame
+  pivot.add(object);
+  object.visible = true;
+  await renderer.compileAsync(object, camera, scene);
+  pivot.remove(object);
 
-  const entry = performance.getEntriesByName(new URL(MODEL_URL, location.href).href)[0];
-  metrics.setLoad('bytes', entry?.encodedBodySize || buffer.byteLength);
-  metrics.setLoad('downloadMs', t1 - t0);
-  metrics.setLoad('parseMs', t2 - t1);
-  metrics.setLoad('compileMs', t4 - t3);
+  const entry = { key, object, size };
+  cache.set(key, entry);
+  stats?.setLoad(key, { bytes: buffer.byteLength, downloadMs: t1 - t0, parseMs: t2 - t1, compileMs: performance.now() - t2 });
+  return entry;
+}
 
-  applyCut();
+let switching = 0;
+async function showModel(key) {
+  const ticket = ++switching;
+  document.querySelectorAll('[data-model]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.model === key)));
+  $('loading').hidden = cache.has(key);
+  const entry = await getModel(key);
+  if (ticket !== switching) return;      // el usuario ya eligió otro mientras cargaba
   $('loading').hidden = true;
+
+  if (current) pivot.remove(current.object);
+  current = entry;
+  pivot.add(entry.object);
+  pivot.position.y = entry.size.y / 2;
+  pivot.rotation.set(0, 0, 0);
+  setScale(MODELS[key].defaultScale);
+  usdzUrl = null;
+
+  if (!renderer.xr.isPresenting) frameCamera();
   needsRender = true;
 }
 
-// ───────────────────────── Corte y caras ─────────────────────────
-function applyCut() {
-  const h = parseFloat($('cut').value);
-  $('cut-out').textContent = `${h.toFixed(2)} m`;
-  if (h >= maxHeight - 0.001) {
-    renderer.clippingPlanes = NO_PLANES;
-  } else {
-    root.updateMatrixWorld();
-    cutPlane.constant = root.position.y + h * root.scale.y;
-    renderer.clippingPlanes = PLANES;
+function frameCamera() {
+  const { size } = current;
+  const radius = Math.max(size.x, size.y, size.z);
+  camera.position.set(radius * 0.7, radius * 0.75, radius * 0.95);
+  controls.target.set(0, size.y * 0.3, 0);
+  controls.minDistance = radius * 0.15;
+  controls.maxDistance = radius * 4;
+  camera.far = radius * 10;
+  camera.near = radius / 1000;
+  camera.updateProjectionMatrix();
+  controls.update();
+}
+
+document.querySelectorAll('[data-model]').forEach((btn) => {
+  btn.addEventListener('click', () => showModel(btn.dataset.model).catch(showError));
+});
+
+// ───────────────────────── Escala ─────────────────────────
+// El slider es logarítmico: 1:1 … 1:1000. En AR cambia el tamaño en vivo;
+// en la vista 3D el modelo no cambia (la cámara ya hace zoom) y se muestra el tamaño que tendrá en AR.
+let scaleN = 50;
+const scaleSlider = $('scale');
+const logMin = Math.log(SCALE_MIN), logMax = Math.log(SCALE_MAX);
+const nToSlider = (n) => Math.round(((logMax - Math.log(n)) / (logMax - logMin)) * 1000);
+const sliderToN = (v) => Math.exp(logMax - (v / 1000) * (logMax - logMin));
+
+function setScale(n, fromSlider = false) {
+  scaleN = Math.min(SCALE_MAX, Math.max(SCALE_MIN, n));
+  if (!fromSlider) scaleSlider.value = nToSlider(scaleN);
+  if (renderer.xr.isPresenting) root.scale.setScalar(1 / scaleN);
+  if (current) {
+    const w = current.size.x / scaleN, d = current.size.z / scaleN, h = current.size.y / scaleN;
+    $('scale-out').textContent = `1:${formatN(scaleN)} · ${formatLen(w)} × ${formatLen(d)} × ${formatLen(h)}`;
   }
-  needsRender = true;
+  usdzUrl = null; // la escala cambia el USDZ de iOS
 }
-$('cut').addEventListener('input', applyCut);
-
-$('double-side').addEventListener('change', (e) => {
-  for (const m of modelMaterials) { m.side = e.target.checked ? THREE.DoubleSide : THREE.FrontSide; m.needsUpdate = true; }
-  metrics.reset();
-  needsRender = true;
-});
-
-// ───────────────────────── Benchmark 3D ─────────────────────────
-$('bench').addEventListener('click', () => {
-  metrics.reset();
-  controls.autoRotate = true;
-  controls.autoRotateSpeed = 8;
-  benchUntil = performance.now() + 10_000;
-  $('bench').disabled = true;
-  $('bench').textContent = 'Midiendo…';
-});
-
-function endBenchmark() {
-  benchUntil = 0;
-  controls.autoRotate = false;
-  metrics.saveResult(`3D ${Math.round(resolutionScale() * 100)} %`);
-  $('bench').disabled = false;
-  $('bench').textContent = 'Benchmark 10 s';
-}
+const formatN = (n) => (n < 10 ? n.toFixed(1).replace('.0', '') : String(Math.round(n)));
+const formatLen = (m) => (m >= 1 ? `${m.toFixed(1)} m` : `${Math.round(m * 100)} cm`);
+scaleSlider.addEventListener('input', () => setScale(sliderToN(+scaleSlider.value), true));
 
 // ───────────────────────── AR con WebXR (Android/Chrome) ─────────────────────────
 let xrSession = null;
@@ -206,14 +200,12 @@ reticle.matrixAutoUpdate = false;
 reticle.visible = false;
 scene.add(reticle);
 
-const arScale = () => 1 / parseFloat($('ar-scale').value);
-
 function hint(text) { $('hint').hidden = !text; $('hint').textContent = text || ''; }
 
 async function startHitTest() {
   const viewerSpace = await xrSession.requestReferenceSpace('viewer');
   hitTestSource = await xrSession.requestHitTestSource({ space: viewerSpace });
-  hint('Mueve el teléfono apuntando al piso o a una mesa… luego toca la pantalla para colocar.');
+  hint('Apunta al piso o a una mesa y toca la pantalla para colocar el modelo.');
 }
 
 function stopHitTest() {
@@ -224,9 +216,6 @@ function stopHitTest() {
 }
 
 async function startAR() {
-  // La escala del framebuffer solo se puede fijar ANTES de abrir la sesión
-  renderer.xr.setFramebufferScaleFactor(resolutionScale());
-  const ui = $('ui');
   xrSession = await navigator.xr.requestSession('immersive-ar', {
     requiredFeatures: ['hit-test'],          // solo lo necesario: nada de depth-sensing / light-estimation
     optionalFeatures: ['dom-overlay'],
@@ -242,17 +231,10 @@ async function startAR() {
   root.visible = false;
   placed = false;
   root.position.set(0, 0, 0);
-  root.rotation.set(0, 0, 0);
-  root.scale.setScalar(arScale());
+  pivot.rotation.set(0, 0, 0);
+  root.scale.setScalar(1 / scaleN);
   await startHitTest();
-
-  const layer = xrSession.renderState.baseLayer;
-  metrics.setMode('AR (WebXR)', {
-    escala: `res. ${Math.round(resolutionScale() * 100)} %`,
-    xrResolution: layer ? `${layer.framebufferWidth}×${layer.framebufferHeight}` : undefined,
-    xrFrameRate: xrSession.frameRate ?? null,
-    domOverlay: xrSession.domOverlayState?.type ?? 'no',
-  });
+  stats?.setMode('AR (WebXR)');
 }
 
 function onSelect() {
@@ -262,62 +244,102 @@ function onSelect() {
   root.visible = true;
   placed = true;
   stopHitTest();
-  applyCut();
-  hint('');
+  hint('Arrastra con un dedo para girar · pellizca con dos para escalar');
+  setTimeout(() => { if (placed) hint(''); }, 3500);
 }
 
 function onSessionEnd() {
   stopHitTest();
   xrSession = null;
   placed = false;
+  pointers.clear();
   document.body.classList.remove('in-ar');
   scene.background = BG;
   root.position.set(0, 0, 0);
-  root.rotation.set(0, 0, 0);
   root.scale.setScalar(1);
+  pivot.rotation.set(0, 0, 0);
   root.visible = true;
   hint('');
-  applyCut();
   resize();
-  metrics.setMode('3D');
+  stats?.setMode('3D');
 }
 
-$('replace').addEventListener('click', () => { if (!xrSession) return; root.visible = false; placed = false; startHitTest(); });
-$('rot-l').addEventListener('click', () => { root.rotation.y += Math.PI / 4; });
-$('rot-r').addEventListener('click', () => { root.rotation.y -= Math.PI / 4; });
+$('replace').addEventListener('click', () => {
+  if (!xrSession) return;
+  root.visible = false;
+  placed = false;
+  pivot.rotation.set(0, 0, 0);
+  startHitTest();
+});
 $('exit-ar').addEventListener('click', () => xrSession?.end());
-$('ar-scale').addEventListener('change', () => {
-  if (xrSession) { root.scale.setScalar(arScale()); applyCut(); }
-  usdzUrl = null; // la escala cambia el USDZ de iOS
+// Los toques sobre la interfaz no colocan el modelo
+ui.addEventListener('beforexrselect', (e) => {
+  if (e.target.closest('button, input, label, .card')) e.preventDefault();
 });
-// Toques sobre la interfaz no deben colocar el modelo
-$('ui').addEventListener('beforexrselect', (e) => {
-  if (e.target.closest('button, select, input, label, .card')) e.preventDefault();
+
+// ───────────────────────── Gestos en AR: girar y escalar ─────────────────────────
+// 1 dedo: horizontal gira alrededor del eje vertical, vertical inclina el modelo.
+// 2 dedos: pellizcar cambia la escala (y mueve el slider).
+const pointers = new Map();
+let pinchStart = null;   // { dist, n }
+
+function isGestureTarget(e) {
+  return xrSession && placed && !e.target.closest('.card, button, input, .bar');
+}
+function pinchDistance() {
+  const [a, b] = [...pointers.values()];
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+ui.addEventListener('pointerdown', (e) => {
+  if (!isGestureTarget(e)) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  pinchStart = pointers.size === 2 ? { dist: pinchDistance(), n: scaleN } : null;
 });
+ui.addEventListener('pointermove', (e) => {
+  const p = pointers.get(e.pointerId);
+  if (!p) return;
+  const dx = e.clientX - p.x, dy = e.clientY - p.y;
+  p.x = e.clientX; p.y = e.clientY;
+  if (pointers.size === 1) {
+    pivot.rotation.y += (dx / innerWidth) * Math.PI * 2;
+    pivot.rotation.x = THREE.MathUtils.clamp(pivot.rotation.x + (dy / innerHeight) * Math.PI, -Math.PI / 2, Math.PI / 2);
+  } else if (pointers.size === 2 && pinchStart) {
+    setScale(pinchStart.n * (pinchStart.dist / Math.max(1, pinchDistance())));
+  }
+});
+const endPointer = (e) => {
+  pointers.delete(e.pointerId);
+  pinchStart = pointers.size === 2 ? { dist: pinchDistance(), n: scaleN } : null;
+};
+ui.addEventListener('pointerup', endPointer);
+ui.addEventListener('pointercancel', endPointer);
 
 // ───────────────────────── AR en iOS: Quick Look (USDZ) ─────────────────────────
 let usdzUrl = null;
 
 async function openQuickLook() {
-  if (!model) return;
+  if (!current) return;
   if (!usdzUrl) {
     const btn = $('ar-btn');
-    btn.textContent = 'Generando USDZ…';
+    btn.textContent = 'Preparando AR…';
     btn.disabled = true;
     const { USDZExporter } = await import('three/addons/exporters/USDZExporter.js');
     const exportScene = new THREE.Scene();
     const group = new THREE.Group();
-    group.scale.setScalar(arScale());
+    group.scale.setScalar(1 / scaleN);
     exportScene.add(group);
-    model.updateMatrixWorld(true);
-    // Quick Look no entiende atributos cuantizados: se convierten a float32 solo para exportar
-    model.traverse((o) => {
+    const object = current.object;
+    // Quick Look no entiende atributos cuantizados: se pasan a float32 solo para exportar (piso en Y=0)
+    const lift = new THREE.Matrix4().makeTranslation(0, current.size.y / 2, 0);
+    object.traverse((o) => {
       if (!o.isMesh) return;
+      o.updateWorldMatrix(true, false);
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', toFloat32(o.geometry.attributes.position));
       if (o.geometry.attributes.color) g.setAttribute('color', toFloat32(o.geometry.attributes.color));
       if (o.geometry.index) g.setIndex(o.geometry.index);
-      g.applyMatrix4(o.matrixWorld);
+      g.applyMatrix4(new THREE.Matrix4().copy(lift).multiply(relativeMatrix(o, object)));
       g.computeVertexNormals();
       group.add(new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0, vertexColors: true })));
     });
@@ -329,6 +351,13 @@ async function openQuickLook() {
   const a = $('ql');
   a.href = `${usdzUrl}#allowsContentScaling=1`;
   a.click();
+}
+
+// Matriz de un mesh relativa a la raíz del modelo (sin el pivote ni la posición en escena)
+function relativeMatrix(mesh, modelRoot) {
+  const m = new THREE.Matrix4();
+  for (let o = mesh; o && o !== modelRoot.parent; o = o.parent) m.premultiply(o.matrix);
+  return m;
 }
 
 function toFloat32(attr) {
@@ -351,35 +380,32 @@ async function setupArButton() {
   if (webxr) {
     btn.textContent = 'Ver en AR';
     btn.disabled = false;
-    btn.onclick = () => startAR().catch((err) => { hint(`No se pudo abrir AR: ${err.message}`); });
+    btn.onclick = () => startAR().catch((err) => hint(`No se pudo abrir AR: ${err.message}`));
   } else if (quickLook) {
     btn.textContent = 'Ver en AR';
     btn.disabled = false;
-    btn.onclick = () => openQuickLook().catch((err) => { hint(`No se pudo generar el USDZ: ${err.message}`); });
+    btn.onclick = () => openQuickLook().catch((err) => hint(`No se pudo preparar el AR: ${err.message}`));
   } else {
     btn.textContent = 'AR no disponible aquí';
     btn.title = 'Abre esta página en Chrome para Android (ARCore) o en Safari de iPhone/iPad.';
   }
 }
 
-// ───────────────────────── UI de métricas ─────────────────────────
-$('reset-metrics').addEventListener('click', () => metrics.reset());
-$('copy-metrics').addEventListener('click', async () => {
-  const json = JSON.stringify(metrics.snapshot(), null, 2);
-  try { await navigator.clipboard.writeText(json); $('copy-metrics').textContent = 'Copiado ✓'; }
-  catch { console.log(json); $('copy-metrics').textContent = 'Ver consola'; }
-  setTimeout(() => { $('copy-metrics').textContent = 'Copiar JSON'; }, 1500);
-});
-$('toggle-metrics').addEventListener('click', () => {
-  const body = $('metrics-body');
-  body.hidden = !body.hidden;
-  $('toggle-metrics').textContent = body.hidden ? '+' : '−';
-});
-if (isMobile) { $('metrics-body').hidden = true; $('toggle-metrics').textContent = '+'; }
+function showError(err) {
+  $('loading').hidden = false;
+  $('loading').textContent = `Error al cargar el modelo: ${err.message}`;
+  console.error(err);
+}
+
+// ───────────────────────── Métricas opcionales (?stats) ─────────────────────────
+// No hay panel por defecto; agregando ?stats a la URL se carga el módulo de métricas.
+async function loadStats() {
+  const { Metrics } = await import('./metrics.js');
+  return new Metrics(renderer);
+}
 
 // ───────────────────────── Loop ─────────────────────────
 renderer.setAnimationLoop((t, frame) => {
-  const now = performance.now();
   const inXR = renderer.xr.isPresenting;
 
   if (inXR && frame && hitTestSource) {
@@ -394,26 +420,18 @@ renderer.setAnimationLoop((t, frame) => {
   }
 
   if (!inXR && controls.update()) needsRender = true;
-  if (benchUntil && now >= benchUntil) endBenchmark();
 
   // En AR siempre se dibuja (la cámara se mueve); fuera de AR solo si algo cambió
-  if (inXR || benchUntil || needsRender) {
+  if (inXR || needsRender) {
     const c0 = performance.now();
     renderer.render(scene, camera);
-    metrics.frame(t, performance.now() - c0);
+    stats?.frame(t, performance.now() - c0);
     needsRender = false;
-    if (!firstFrameDone && model) {
-      firstFrameDone = true;
-      metrics.setLoad('firstFrameMs', performance.now());
-    }
   } else {
-    metrics.markIdle();
+    stats?.markIdle();
   }
-  metrics.tick(now);
+  stats?.tick(performance.now());
 });
 
 setupArButton();
-loadModel().catch((err) => {
-  $('loading').textContent = `Error al cargar el modelo: ${err.message}`;
-  console.error(err);
-});
+showModel('apartment').catch(showError);
